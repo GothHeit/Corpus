@@ -836,6 +836,32 @@ bool database::read_marks(const std::string &given, std::vector<video_mark> &mar
     return rc == SQLITE_DONE;
 }
 
+bool database::read_frame_source(const std::string &given, frame_source &source)
+{
+    const std::string path = stored_path(given);
+    source = frame_source();
+    if(!handle)
+        return fail();
+    if(!has_column("frame_source", "video"))
+        return true;
+    sqlite3_stmt *st = nullptr;
+    if(sqlite3_prepare_v2(handle, "SELECT video, time FROM frame_source WHERE file_id = (SELECT id FROM files WHERE path = ?1);",
+        -1, &st, nullptr) != SQLITE_OK)
+        return fail();
+    sqlite3_bind_text(st, 1, path.data(), static_cast<int>(path.size()), SQLITE_STATIC);
+    int rc = sqlite3_step(st);
+    if(rc == SQLITE_ROW)
+    {
+        if(const char *video = reinterpret_cast<const char*>(sqlite3_column_text(st, 0)))
+            source.video.assign(video, sqlite3_column_bytes(st, 0));
+        source.time = sqlite3_column_double(st, 1);
+    }
+    else if(rc != SQLITE_DONE)
+        fail();
+    sqlite3_finalize(st);
+    return rc == SQLITE_ROW || rc == SQLITE_DONE;
+}
+
 /// Stores a watched folder (no-op if stored).
 bool database::watch_folder(const std::string &path)
 {

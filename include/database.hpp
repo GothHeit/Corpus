@@ -138,6 +138,9 @@ class database
     // catalog of its own and opens the main window's read only. None when the file isn't in it; false on an error.
     bool read_marks(const std::string &path, std::vector<video_mark> &marks);
 
+    // The same for the video a saved frame came from: empty for any other file.
+    bool read_frame_source(const std::string &path, frame_source &source);
+
     // Whether the database holds any file or tag.
     bool has_content();
 

@@ -2415,6 +2415,9 @@ static void video_marks(const std::filesystem::path &dir)
         remove_db(dir / "core_test_drive.db");
 #endif
         check(db.read_marks("/v/none.mp4", read) && read.empty(), "a file not in the catalog has no marks");
+        frame_source from;
+        check(db.read_frame_source("/inbox/two.png", from) && from == frame_source{"/v/sub/renamed.mp4", odd} &&
+            db.read_frame_source("/inbox/one.png", from) && from.empty(), "read one file's frame source: " + db.last_error());
         library lib;
         check(db.load(lib), "load marks read only: " + db.last_error());
         file* two = lib.find_file("/inbox/two.png");
@@ -2456,8 +2459,9 @@ static void video_marks(const std::filesystem::path &dir)
             database db;
             library lib;
             std::vector<video_mark> read;
-            check(db.open_read_only(db_path) && db.load(lib) && db.read_marks("/v/sub/renamed.mp4", read) && read.empty(),
-                "read only: a catalog from before marks loads: " + db.last_error());
+            frame_source from;
+            check(db.open_read_only(db_path) && db.load(lib) && db.read_marks("/v/sub/renamed.mp4", read) && read.empty() &&
+                db.read_frame_source("/inbox/two.png", from) && from.empty(), "read only: a catalog from before marks loads: " + db.last_error());
         }
         database db;
         library lib;
