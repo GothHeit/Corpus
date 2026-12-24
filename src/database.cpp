@@ -813,8 +813,9 @@ static video_mark read_mark(sqlite3_stmt *st, int column)
     return m;
 }
 
-bool database::read_marks(const std::string &path, std::vector<video_mark> &marks)
+bool database::read_marks(const std::string &given, std::vector<video_mark> &marks)
 {
+    const std::string path = stored_path(given);
     marks.clear();
     if(!handle)
         return fail();

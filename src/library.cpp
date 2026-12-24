@@ -83,8 +83,7 @@ static void AddOutsideWords(const std::string &text, std::vector<std::string> &w
     AddWords(plain, words);
 }
 
-/// Upper-cases the drive letter on Windows, so "c:\a.jpg" and "C:\a.jpg" are one file.
-static std::string stored_path(const std::string &path)
+std::string stored_path(const std::string &path)
 {
 #ifdef _WIN32
     if(path.size() >= 2 && path[1] == ':' && path[0] >= 'a' && path[0] <= 'z')

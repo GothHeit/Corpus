@@ -134,7 +134,7 @@ class database
 
     bool load(library &lib);
 
-    // The marks on one file, by its path as stored, without loading the library: for the second window, which has no
+    // The marks on one file, by its path, without loading the library: for the second window, which has no
     // catalog of its own and opens the main window's read only. None when the file isn't in it; false on an error.
     bool read_marks(const std::string &path, std::vector<video_mark> &marks);
 

@@ -21,6 +21,10 @@ class content_index;
 struct content_job;
 struct scanned_file;
 
+/// The path as the library and its database keep it: on Windows with the drive letter in upper case, so "c:\a.jpg" and
+/// "C:\a.jpg" are one file.
+std::string stored_path(const std::string &path);
+
 /// @brief A file of the library that is missing from its path, and where the same file is now.
 struct moved_file
 {

@@ -2403,6 +2403,17 @@ static void video_marks(const std::filesystem::path &dir)
         std::vector<video_mark> read;
         check(db.open_read_only(db_path) && db.read_marks("/v/sub/renamed.mp4", read) && read.size() == 1 &&
             read[0] == video_mark{20.0, "wool coat"}, "read one file's marks: " + db.last_error());
+#ifdef _WIN32
+        {
+            // A drive letter typed in lower case is the same file.
+            library lib;
+            database drive;
+            check(drive.open(dir / "core_test_drive.db") && open_library(lib, drive) &&
+                lib.set_marks(lib.add_file("c:\\v\\a.mp4"), { {1.0, ""} }) && drive.read_marks("c:\\v\\a.mp4", read) &&
+                read.size() == 1, "marks are found whatever the case of the drive letter: " + drive.last_error());
+        }
+        remove_db(dir / "core_test_drive.db");
+#endif
         check(db.read_marks("/v/none.mp4", read) && read.empty(), "a file not in the catalog has no marks");
         library lib;
         check(db.load(lib), "load marks read only: " + db.last_error());
