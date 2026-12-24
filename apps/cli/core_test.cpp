@@ -2447,6 +2447,14 @@ static void video_marks(const std::filesystem::path &dir)
         in = import_catalog(odd_one, json);
         video = odd_one.find_file("/a.mp4");
         check(in.ok && video && video->get_marks().size() == 1 && !video->get_frame_source(), "import skips marks and sources that make no sense");
+#ifdef _WIN32
+        std::ofstream(json, std::ios::binary) << "{\"format\": \"corpus-catalog\", \"version\": 1, \"files\": [{\"path\": \"c:\\\\a.png\", "
+            "\"frame_of\": {\"video\": \"C:\\\\a.png\", \"time\": 1}}]}";
+        library drives;
+        file* kept = drives.add_file("C:\\a.png");
+        in = import_catalog(drives, json);
+        check(in.ok && !kept->get_frame_source(), "import skips a frame of itself under another drive letter case: " + in.error);
+#endif
     }
     // A catalog from before the marks: read only it loads without them, and opening it adds the tables.
     {

@@ -691,7 +691,7 @@ catalog_import import_catalog(library &lib, const fs::path &source)
         {
             const json *video = of->get("video"), *time = of->get("time");
             if(video && video->type == json::string && time && time->type == json::number && is_valid_mark_time(time->num)
-                && video->text != s.path)
+                && stored_path(video->text) != stored_path(s.path))  // a frame of itself would be refused
                 s.source = {video->text, time->num};
         }
         entries.push_back(std::move(s));
