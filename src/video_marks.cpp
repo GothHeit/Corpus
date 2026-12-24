@@ -10,11 +10,13 @@ bool is_valid_mark_time(double seconds)
     return std::isfinite(seconds) && seconds >= 0.0;
 }
 
-/// Turns runs of spaces and control characters into one space and drops them from both ends.
-static std::string one_line(const std::string &text)
+/// Turns runs of spaces and control characters into one space, drops them from both ends, and stops after
+/// max_note_length characters.
+static std::string clean_note(const std::string &text)
 {
     std::string out;
     bool gap = false;
+    int length = 0;
     for(char c : text)
     {
         unsigned char byte = static_cast<unsigned char>(c);
@@ -22,6 +24,15 @@ static std::string one_line(const std::string &text)
         {
             gap = !out.empty();
             continue;
+        }
+        // Continuation bytes belong to a character already counted, so the cut never falls inside one.
+        if((byte & 0xC0) != 0x80)
+        {
+            length += gap ? 2 : 1;
+            if(length > max_note_length)
+            {
+                break;
+            }
         }
         if(gap)
         {
@@ -43,7 +54,7 @@ std::vector<video_mark> normalize_marks(std::vector<video_mark> marks)
     out.reserve(marks.size());
     for(video_mark &m : marks)
     {
-        m.note = one_line(m.note);
+        m.note = clean_note(m.note);
         if(out.empty() || out.back().time != m.time)
         {
             out.push_back(std::move(m));

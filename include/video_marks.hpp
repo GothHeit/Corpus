@@ -28,11 +28,14 @@ struct frame_source
 /// Two times this close (seconds) are the same frame: libmpv's exact seek allows itself as much.
 constexpr double mark_slack = 0.005;
 
+/// The longest note kept, in characters (Unicode code points).
+constexpr int max_note_length = 300;
+
 /// Whether a time can be stored: finite and not negative.
 bool is_valid_mark_time(double seconds);
 
-/// The marks as the library keeps them: sorted by time, notes on one line without spaces around them, marks with an
-/// invalid time dropped. Of several marks at one time the first stays, with the first note any of them has.
+/// The marks as the library keeps them: sorted by time, notes on one line without spaces around them and cut at
+/// max_note_length, marks with an invalid time dropped. Of several marks at one time the first stays, with the first note any of them has.
 std::vector<video_mark> normalize_marks(std::vector<video_mark> marks);
 
 /// These take sorted marks and return an index, or -1 when there is none.

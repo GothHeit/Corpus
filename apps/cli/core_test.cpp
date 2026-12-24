@@ -2317,6 +2317,11 @@ static void video_marks(const std::filesystem::path &dir)
         {3.25, "door"}, {std::nan(""), "bad"} });
     check(marks.size() == 2 && marks[0] == video_mark{3.25, "door"} && marks[1] == video_mark{20.5, "red coat"},
         "marks are sorted, cleaned and one per time");
+    std::string note;
+    for(int i = 0; i < 400; i++)
+        note += "\u00e7";
+    check(normalize_marks({ {1.0, note} })[0].note == note.substr(0, 600), "a long note is cut between characters");
+    check(normalize_marks({ {1.0, std::string(299, 'a') + " b"} })[0].note == std::string(299, 'a'), "a cut note has no space at its end");
     check(mark_near(marks, 3.252) == 0 && mark_near(marks, 3.3) == -1 && mark_near(marks, 14.0, 60.0) == 1 && mark_near({}, 1.0, 9.0) == -1,
         "the mark near a time");
     check(next_mark(marks, 0.0) == 0 && next_mark(marks, 3.25) == 1 && next_mark(marks, 20.5) == -1, "the next mark");
