@@ -2310,6 +2310,161 @@ static void boards(const std::filesystem::path &dir)
     }
 }
 
+static void video_marks(const std::filesystem::path &dir)
+{
+    // Lists of marks.
+    std::vector<video_mark> marks = normalize_marks({ {20.5, "  red\n coat\t"}, {-1.0, "bad"}, {3.25, ""}, {20.5, "again"},
+        {3.25, "door"}, {std::nan(""), "bad"} });
+    check(marks.size() == 2 && marks[0] == video_mark{3.25, "door"} && marks[1] == video_mark{20.5, "red coat"},
+        "marks are sorted, cleaned and one per time");
+    check(mark_near(marks, 3.252) == 0 && mark_near(marks, 3.3) == -1 && mark_near(marks, 14.0, 60.0) == 1 && mark_near({}, 1.0, 9.0) == -1,
+        "the mark near a time");
+    check(next_mark(marks, 0.0) == 0 && next_mark(marks, 3.25) == 1 && next_mark(marks, 20.5) == -1, "the next mark");
+    check(previous_mark(marks, 20.5) == 0 && previous_mark(marks, 21.0) == 1 && previous_mark(marks, 21.0, 1.0) == 0 &&
+        previous_mark(marks, 3.25) == -1, "the previous mark, and past one just passed");
+    check(frame_file_name("C:\\Video\\Show 2024.mp4", 754.567) == "Show 2024 00.12.34.567.png", "the name of a saved frame");
+    check(frame_file_name("/v/a.b.mkv", 36000.0) == "a.b 10.00.00.000.png" && frame_file_name("x", 0.9996) == "x 00.00.01.000.png",
+        "the name of a saved frame: dots, hours, rounding");
+    std::string longest;
+    for(int i = 0; i < 100; i++)
+        longest += "\u00e7\u00e3";
+    std::string cut = frame_file_name("/v/" + longest + "x.mp4", 1.0);
+    check(cut == longest.substr(0, 180) + " 00.00.01.000.png", "a long video name is cut");
+    check(frame_file_name("/v/a" + longest + ".mp4", 1.0) == "a" + longest.substr(0, 178) + " 00.00.01.000.png",
+        "a long video name is cut between characters");
+
+    const std::filesystem::path db_path = dir / "core_test_marks.db", json = dir / "core_test_marks.json";
+    remove_db(db_path);
+    const double odd = 1001.0 / 24000.0 * 7.0;  // a frame time with no short decimal form
+    {
+        database db;
+        library lib;
+        check(db.open(db_path) && open_library(lib, db), "open database for marks: " + db.last_error());
+        file* video = lib.add_file("/v/show.mp4");
+        file* one = lib.add_file("/inbox/one.png");
+        file* two = lib.add_file("/inbox/two.png");
+        check(video->get_marks().empty() && !one->get_frame_source() && !lib.source_video(one), "no marks and no source at first");
+        check(lib.set_marks(video, { {20.0, "coat"}, {odd, ""} }) && video->get_marks().size() == 2 &&
+            video->get_marks()[0].time == odd, "set_marks keeps them sorted: " + db.last_error());
+        check(!lib.set_marks(nullptr, {}), "marks of nullptr are refused");
+        check(lib.set_frame_source(one, {"/v/show.mp4", 20.0}) && lib.set_frame_source(two, {"/v/show.mp4", odd}),
+            "set_frame_source: " + db.last_error());
+        check(!lib.set_frame_source(one, {"/v/show.mp4", -1.0}) && !lib.set_frame_source(one, {"/inbox/one.png", 1.0}),
+            "a bad time and a frame of itself are refused");
+        std::vector<file*> of = lib.frames_of(video);
+        check(of.size() == 2 && of[0] == two && of[1] == one && lib.source_video(one) == video, "the frames of a video, by time");
+
+        // Renaming the video keeps its marks, and its frames follow it.
+        check(lib.relink(video, "/v/renamed.mp4") && one->get_frame_source()->video == "/v/renamed.mp4" &&
+            lib.source_video(two) == video && video->get_marks().size() == 2, "frames follow a renamed video");
+
+        // Taking the video out leaves its frames naming it; undo brings marks and link back.
+        std::vector<file_snapshot> snap = lib.snapshot_files({ video });
+        check(lib.remove_file(video) && !lib.source_video(one) && one->get_frame_source() &&
+            one->get_frame_source()->video == "/v/renamed.mp4", "a frame remembers a video taken out");
+        check(lib.restore_files(snap) == 1, "restore the video");
+        video = lib.find_file("/v/renamed.mp4");
+        check(video && video->get_marks().size() == 2 && video->get_marks()[1].note == "coat" && lib.frames_of(video).size() == 2,
+            "restoring a video brings its marks and frames back");
+
+        snap = lib.snapshot_files({ one });
+        check(lib.remove_file(one) && lib.frames_of(video).size() == 1, "a removed frame is no longer the video's");
+        check(lib.restore_files(snap) == 1 && lib.frames_of(video).size() == 2, "restoring a frame brings its source back");
+        std::string error;
+        check(export_catalog(lib, json, error), "export marks: " + error);
+    }
+    {
+        database db;
+        library lib;
+        check(db.open(db_path) && open_library(lib, db), "reopen database for marks: " + db.last_error());
+        file* video = lib.find_file("/v/renamed.mp4");
+        file* one = lib.find_file("/inbox/one.png");
+        check(video && video->get_marks().size() == 2 && video->get_marks()[0] == video_mark{odd, ""} &&
+            video->get_marks()[1] == video_mark{20.0, "coat"}, "marks survive a reload");
+        check(one && lib.source_video(one) == video && one->get_frame_source()->time == 20.0 && lib.frames_of(video).size() == 2,
+            "frame sources survive a reload");
+
+        // A move found by the watcher takes the frames along too.
+        std::vector<scanned_file> found(1);
+        check(lib.watch_folder("/v"), "watch the videos");
+        found[0].path = "/v/sub/renamed.mp4";
+        found[0].identity = "id-1";
+        video->set_identity("id-1");
+        watch_sync sync = lib.sync_watched(found);
+        check(sync.relinked.size() == 1 && lib.source_video(one) == video && lib.frames_of(video).size() == 2,
+            "frames follow a video the watcher found moved");
+
+        check(lib.set_marks(video, { {20.0, "wool coat"} }) && lib.set_frame_source(one, {}) && !one->get_frame_source() &&
+            lib.frames_of(video).size() == 1, "change the marks, forget a source");
+    }
+    {
+        // The second window reads one file's marks from the catalog, read only.
+        database db;
+        std::vector<video_mark> read;
+        check(db.open_read_only(db_path) && db.read_marks("/v/sub/renamed.mp4", read) && read.size() == 1 &&
+            read[0] == video_mark{20.0, "wool coat"}, "read one file's marks: " + db.last_error());
+        check(db.read_marks("/v/none.mp4", read) && read.empty(), "a file not in the catalog has no marks");
+        library lib;
+        check(db.load(lib), "load marks read only: " + db.last_error());
+        file* two = lib.find_file("/inbox/two.png");
+        check(two && lib.source_video(two) == lib.find_file("/v/sub/renamed.mp4") && lib.frames_of(lib.source_video(two)).size() == 1,
+            "a moved video's frames point to it after a reload");
+    }
+    {
+        // The catalog file: marks and sources go out and come back, and never replace the ones already there.
+        library lib;
+        file* video = lib.add_file("/v/renamed.mp4");
+        lib.set_marks(video, { {5.0, "mine"} });
+        lib.add_file("/inbox/two.png");
+        catalog_import in = import_catalog(lib, json);
+        file* one = lib.find_file("/inbox/one.png");
+        file* two = lib.find_file("/inbox/two.png");
+        check(in.ok && video->get_marks().size() == 1 && video->get_marks()[0].note == "mine", "import keeps the marks a video has: " + in.error);
+        check(one && two && one->get_frame_source() && two->get_frame_source() && two->get_frame_source()->time == odd &&
+            lib.frames_of(video).size() == 2, "import brings frame sources back");
+        library empty;
+        in = import_catalog(empty, json);
+        video = empty.find_file("/v/renamed.mp4");
+        check(in.ok && video && video->get_marks().size() == 2 && video->get_marks()[0].time == odd, "import brings marks back exactly");
+        std::ofstream(json, std::ios::binary) << "{\"format\": \"corpus-catalog\", \"version\": 1, \"files\": [{\"path\": \"/a.mp4\", "
+            "\"marks\": [{\"time\": -4}, {\"time\": 2, \"note\": \"ok\"}, 7, {\"note\": \"x\"}], "
+            "\"frame_of\": {\"video\": \"/a.mp4\", \"time\": 1}}]}";
+        library odd_one;
+        in = import_catalog(odd_one, json);
+        video = odd_one.find_file("/a.mp4");
+        check(in.ok && video && video->get_marks().size() == 1 && !video->get_frame_source(), "import skips marks and sources that make no sense");
+    }
+    // A catalog from before the marks: read only it loads without them, and opening it adds the tables.
+    {
+        sqlite3 *h = nullptr;
+        sqlite3_open(db_path.u8string().c_str(), &h);
+        check(sqlite3_exec(h, "DROP TRIGGER video_moved; DROP TABLE frame_source; DROP TABLE file_mark;", nullptr, nullptr,
+            nullptr) == SQLITE_OK, "make a catalog from before marks");
+        sqlite3_close(h);
+        {
+            database db;
+            library lib;
+            std::vector<video_mark> read;
+            check(db.open_read_only(db_path) && db.load(lib) && db.read_marks("/v/sub/renamed.mp4", read) && read.empty(),
+                "read only: a catalog from before marks loads: " + db.last_error());
+        }
+        database db;
+        library lib;
+        check(db.open(db_path) && open_library(lib, db), "open a catalog from before marks: " + db.last_error());
+        check(lib.set_marks(lib.find_file("/v/sub/renamed.mp4"), { {1.0, ""} }), "an older catalog takes marks: " + db.last_error());
+        // The database refuses: memory stays as it was.
+        sqlite3_open(db_path.u8string().c_str(), &h);
+        sqlite3_exec(h, "CREATE TRIGGER no_marks BEFORE INSERT ON file_mark BEGIN SELECT RAISE(ABORT, 'no'); END;", nullptr, nullptr, nullptr);
+        sqlite3_close(h);
+        file* video = lib.find_file("/v/sub/renamed.mp4");
+        std::vector<video_mark> read;
+        check(!lib.set_marks(video, { {2.0, ""}, {3.0, ""} }) && video->get_marks().size() == 1 && video->get_marks()[0].time == 1.0 &&
+            db.read_marks("/v/sub/renamed.mp4", read) && read == video->get_marks(), "marks the database refuses change nothing");
+    }
+    std::filesystem::remove(json);
+    remove_db(db_path);
+}
+
 static void tag_notes(const std::filesystem::path &dir)
 {
     namespace fs = std::filesystem;
@@ -2848,6 +3003,7 @@ int main(int argc, char* argv[])
     catalog_backup(dir);
     tag_notes(dir);
     boards(dir);
+    video_marks(dir);
     robustness(dir);
 
     std::cout << (failures ? "FAILED" : "OK") << '\n';
