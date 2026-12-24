@@ -1,6 +1,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <utility>
 
 #include "../include/file.hpp"
 #include "../include/tag.hpp"
@@ -49,6 +50,32 @@ void file::set_audio(const audio_tags &a)
         *this->audio = a;
     else
         this->audio.reset(new audio_tags(a));
+}
+
+const std::vector<video_mark>& file::get_marks() const
+{
+    static const std::vector<video_mark> none;
+    return this->marks ? *this->marks : none;
+}
+
+/// Memory only: library::set_marks also saves them.
+void file::set_marks(std::vector<video_mark> m)
+{
+    if(m.empty())
+        this->marks.reset();
+    else
+        this->marks.reset(new std::vector<video_mark>(std::move(m)));
+}
+
+const frame_source* file::get_frame_source() const {return this->source.get();}
+
+/// Memory only: library::set_frame_source also saves it. An empty source forgets it.
+void file::set_frame_source(const frame_source &s)
+{
+    if(s.empty())
+        this->source.reset();
+    else
+        this->source.reset(new frame_source(s));
 }
 
 void file::add_tag(tag* t)

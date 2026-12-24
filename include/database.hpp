@@ -14,6 +14,8 @@ struct reading_progress;
 struct audio_tags;
 struct tag_attrs;
 struct board_item;
+struct video_mark;
+struct frame_source;
 class board;
 
 class file;
@@ -45,6 +47,10 @@ class database
         delete_board_stmt,
         set_board_item_stmt,
         delete_board_item_stmt,
+        clear_marks_stmt,
+        insert_mark_stmt,
+        set_frame_source_stmt,
+        clear_frame_source_stmt,
         watch_folder_stmt,
         unwatch_folder_stmt,
         ignore_file_stmt,
@@ -119,12 +125,18 @@ class database
     bool delete_board(std::int64_t id);
     bool set_board_item(std::int64_t board_id, const board_item &item);
     bool delete_board_item(std::int64_t board_id, std::int64_t file_id);
+    bool set_marks(std::int64_t file_id, const std::vector<video_mark> &marks);
+    bool set_frame_source(std::int64_t file_id, const frame_source &source);
     bool watch_folder(const std::string &path);
     bool unwatch_folder(const std::string &path);
     bool ignore_file(const std::string &path, const std::string &identity);
     bool unignore_file(const std::string &path);
 
     bool load(library &lib);
+
+    // The marks on one file, by its path as stored, without loading the library: for the second window, which has no
+    // catalog of its own and opens the main window's read only. None when the file isn't in it; false on an error.
+    bool read_marks(const std::string &path, std::vector<video_mark> &marks);
 
     // Whether the database holds any file or tag.
     bool has_content();

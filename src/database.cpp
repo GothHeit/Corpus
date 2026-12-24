@@ -7,6 +7,7 @@
 #include "../include/file.hpp"
 #include "../include/library.hpp"
 #include "../include/tag.hpp"
+#include "../include/video_marks.hpp"
 #include "../third_party/sqlite/sqlite3.h"
 
 static const char *schema_sql =
@@ -39,8 +40,9 @@ static const char *progress_sql =
 // The watched folders, and the files removed from one that must not come back (see library::watch_folder), and the
 // title, artist, album and genre read from each audio file's own tags (see library::set_audio_tags; genre came
 // later, see add_audio_genre), and a tag's note and
-// fields (see library::set_tag_attrs), and the boards and where their files sit (see board.hpp). Added after version 3
-// without changing the version: made on open when missing, and older builds simply ignore them.
+// fields (see library::set_tag_attrs), and the boards and where their files sit (see board.hpp), and the marks on
+// videos and the video each saved frame came from (see video_marks.hpp). Added after version 3 without changing the
+// version: made on open when missing, and older builds simply ignore them.
 static const char *watch_sql =
     "CREATE TABLE IF NOT EXISTS audio_tags("
     "    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,"
@@ -73,6 +75,22 @@ static const char *watch_sql =
     "    frame REAL NOT NULL DEFAULT -1,"
     "    PRIMARY KEY(board_id, file_id)"
     ") WITHOUT ROWID;"
+    "CREATE TABLE IF NOT EXISTS file_mark("
+    "    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,"
+    "    time REAL NOT NULL,"
+    "    note TEXT NOT NULL,"
+    "    PRIMARY KEY(file_id, time)"
+    ") WITHOUT ROWID;"
+    "CREATE TABLE IF NOT EXISTS frame_source("
+    "    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,"
+    "    video TEXT NOT NULL,"
+    "    time REAL NOT NULL"
+    ");"
+    "CREATE INDEX IF NOT EXISTS frame_source_video ON frame_source(video);"
+    // The frames name their video by its path, so they follow it whichever call (or older build) moves the file.
+    "CREATE TRIGGER IF NOT EXISTS video_moved AFTER UPDATE OF path ON files WHEN OLD.path <> NEW.path BEGIN"
+    "    UPDATE frame_source SET video = NEW.path WHERE video = OLD.path;"
+    " END;"
     "CREATE TABLE IF NOT EXISTS watched_folders("
     "    path TEXT PRIMARY KEY"
     ") WITHOUT ROWID;"
@@ -730,6 +748,93 @@ bool database::delete_board_item(std::int64_t board_id, std::int64_t file_id)
     return ok;
 }
 
+/// Replaces the marks on a file, all or none.
+bool database::set_marks(std::int64_t file_id, const std::vector<video_mark> &marks)
+{
+    sqlite3_stmt *clear = prepare(clear_marks_stmt, "DELETE FROM file_mark WHERE file_id = ?1;");
+    sqlite3_stmt *insert = prepare(insert_mark_stmt, "INSERT INTO file_mark(file_id, time, note) VALUES(?1, ?2, ?3);");
+    if(!clear || !insert || !savepoint())
+        return false;
+    sqlite3_bind_int64(clear, 1, file_id);
+    bool ok = sqlite3_step(clear) == SQLITE_DONE;
+    if(!ok)
+        fail();
+    sqlite3_reset(clear);
+    for(std::size_t i = 0; ok && i < marks.size(); i++)
+    {
+        sqlite3_bind_int64(insert, 1, file_id);
+        sqlite3_bind_double(insert, 2, marks[i].time);
+        sqlite3_bind_text(insert, 3, marks[i].note.data(), static_cast<int>(marks[i].note.size()), SQLITE_STATIC);
+        ok = sqlite3_step(insert) == SQLITE_DONE;
+        if(!ok)
+            fail();
+        sqlite3_reset(insert);
+        sqlite3_clear_bindings(insert);
+    }
+    if(!ok)
+    {
+        undo_savepoint();
+        return false;
+    }
+    return release_savepoint();
+}
+
+/// Stores the video and time a saved frame came from, replacing the old record; an empty source deletes the row.
+bool database::set_frame_source(std::int64_t file_id, const frame_source &source)
+{
+    sqlite3_stmt *st;
+    if(source.empty())
+        st = prepare(clear_frame_source_stmt, "DELETE FROM frame_source WHERE file_id = ?1;");
+    else
+        st = prepare(set_frame_source_stmt, "INSERT OR REPLACE INTO frame_source(file_id, video, time) VALUES(?1, ?2, ?3);");
+    if(!st)
+        return false;
+    sqlite3_bind_int64(st, 1, file_id);
+    if(!source.empty())
+    {
+        sqlite3_bind_text(st, 2, source.video.data(), static_cast<int>(source.video.size()), SQLITE_STATIC);
+        sqlite3_bind_double(st, 3, source.time);
+    }
+    bool ok = sqlite3_step(st) == SQLITE_DONE;
+    if(!ok)
+        fail();
+    sqlite3_reset(st);
+    sqlite3_clear_bindings(st);
+    return ok;
+}
+
+/// A mark from a row holding its time and note, in that order from 'column'.
+static video_mark read_mark(sqlite3_stmt *st, int column)
+{
+    video_mark m;
+    m.time = sqlite3_column_double(st, column);
+    if(const char *note = reinterpret_cast<const char*>(sqlite3_column_text(st, column + 1)))
+        m.note.assign(note, sqlite3_column_bytes(st, column + 1));
+    return m;
+}
+
+bool database::read_marks(const std::string &path, std::vector<video_mark> &marks)
+{
+    marks.clear();
+    if(!handle)
+        return fail();
+    // A catalog from before the marks, opened read only, has no table for them.
+    if(!has_column("file_mark", "time"))
+        return true;
+    sqlite3_stmt *st = nullptr;
+    if(sqlite3_prepare_v2(handle, "SELECT time, note FROM file_mark WHERE file_id = (SELECT id FROM files WHERE path = ?1)"
+        " ORDER BY time;", -1, &st, nullptr) != SQLITE_OK)
+        return fail();
+    sqlite3_bind_text(st, 1, path.data(), static_cast<int>(path.size()), SQLITE_STATIC);
+    int rc = SQLITE_DONE;
+    while((rc = sqlite3_step(st)) == SQLITE_ROW)
+        marks.push_back(read_mark(st, 0));
+    if(rc != SQLITE_DONE)
+        fail();
+    sqlite3_finalize(st);
+    return rc == SQLITE_DONE;
+}
+
 /// Stores a watched folder (no-op if stored).
 bool database::watch_folder(const std::string &path)
 {
@@ -807,6 +912,8 @@ bool database::merge_rows(const std::unordered_map<std::int64_t, file*> &files,
         " (SELECT MAX(last_read) FROM reading_progress WHERE file_id IN (?1, ?2));",
         "UPDATE OR IGNORE reading_progress SET file_id = ?1 WHERE file_id = ?2;",
         "UPDATE OR IGNORE board_item SET file_id = ?1 WHERE file_id = ?2;",
+        "UPDATE OR IGNORE file_mark SET file_id = ?1 WHERE file_id = ?2;",
+        "UPDATE OR IGNORE frame_source SET file_id = ?1 WHERE file_id = ?2;",
     };
     const std::size_t move_count = sizeof(move_sql) / sizeof(move_sql[0]);
     sqlite3_stmt *moves[move_count] = {};
@@ -1121,6 +1228,59 @@ bool database::load(library &lib)
         fail();
         rollback();
         return false;
+    }
+
+    // A catalog opened read only may predate the marks and saved frames.
+    if(has_column("file_mark", "time"))
+    {
+        if(sqlite3_prepare_v2(handle, "SELECT file_id, time, note FROM file_mark ORDER BY file_id, time;", -1, &st,
+            nullptr) != SQLITE_OK)
+        {
+            fail();
+            rollback();
+            return false;
+        }
+        std::unordered_map<file*, std::vector<video_mark>> marks;
+        while((rc = sqlite3_step(st)) == SQLITE_ROW)
+        {
+            auto f = files.find(sqlite3_column_int64(st, 0));
+            if(f != files.end())
+                marks[f->second].push_back(read_mark(st, 1));
+        }
+        sqlite3_finalize(st);
+        if(rc != SQLITE_DONE)
+        {
+            fail();
+            rollback();
+            return false;
+        }
+        for(auto &m : marks)
+            lib.set_marks(m.first, std::move(m.second));
+
+        if(sqlite3_prepare_v2(handle, "SELECT file_id, video, time FROM frame_source;", -1, &st, nullptr) != SQLITE_OK)
+        {
+            fail();
+            rollback();
+            return false;
+        }
+        while((rc = sqlite3_step(st)) == SQLITE_ROW)
+        {
+            auto f = files.find(sqlite3_column_int64(st, 0));
+            const char *video = reinterpret_cast<const char*>(sqlite3_column_text(st, 1));
+            if(f == files.end() || !video)
+                continue;
+            frame_source source;
+            source.video.assign(video, sqlite3_column_bytes(st, 1));
+            source.time = sqlite3_column_double(st, 2);
+            lib.set_frame_source(f->second, source);
+        }
+        sqlite3_finalize(st);
+        if(rc != SQLITE_DONE)
+        {
+            fail();
+            rollback();
+            return false;
+        }
     }
 
     if(sqlite3_prepare_v2(handle, "SELECT path FROM watched_folders;", -1, &st, nullptr) != SQLITE_OK)

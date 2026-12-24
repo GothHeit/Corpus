@@ -10,6 +10,7 @@
 #include "file.hpp"
 #include "tag.hpp"
 #include "tag_query.hpp"
+#include "video_marks.hpp"
 
 class tag;
 class file;
@@ -81,6 +82,8 @@ struct file_snapshot
     bool has_progress = false;
     reading_progress progress;
     std::vector<board_placement> placements;  // where it sat on boards, so Undo puts it back in place
+    std::vector<video_mark> marks;  // the marks on a video
+    frame_source source;            // the video and time a saved frame came from; empty for any other file
 };
 
 /// @brief What library::sync_watched did.
@@ -109,6 +112,7 @@ class library
     database* db = nullptr;
     content_index* content = nullptr;
     std::vector<board*> boards;
+    std::vector<file*> frames;                            // the files saved from a video (see set_frame_source)
     std::vector<std::string> watched;                     // sorted
     std::unordered_map<std::string, std::string> ignored; // path -> identity of a file removed from a watched folder
 
@@ -121,6 +125,7 @@ class library
     void note_link(const file* f, const tag* t, bool add);
     void note_tag(const tag* t, bool created);
     bool link_now(file* f, tag* t, bool add);
+    void follow_video(const std::string &old_path, const std::string &new_path);
 
     public:
 
@@ -170,6 +175,24 @@ class library
     /// Stores what the file's own tags say (read by audio_read_tags; the library never touches the file). Saved with
     /// the catalog; goes with the file on removal. True if the file is ours and the database accepted it.
     bool set_audio_tags(file* f, const audio_tags &tags);
+
+    /// Replaces the marks on a video with these (see normalize_marks; none clears them): adding, editing, moving and
+    /// deleting a mark are all this call, and undo is the call with the old ones. All or nothing. They follow the file
+    /// when it moves and go with it on removal. False if the file isn't ours or the database refused.
+    bool set_marks(file* f, std::vector<video_mark> marks);
+
+    /// Records that a picture is a frame saved from a video; an empty source forgets it. The video doesn't have to be
+    /// in the library. The link follows the video when it is moved or renamed in the library, and stays if the video
+    /// is taken out, so it works again once the video is back at that path. False if the file isn't ours, names itself
+    /// as the video, the time is invalid (see is_valid_mark_time) or the database refused.
+    bool set_frame_source(file* f, const frame_source &source);
+
+    /// The video a saved frame came from, or nullptr if it isn't a saved frame or the video isn't in the library (its
+    /// path is still in file::get_frame_source).
+    file* source_video(const file* f) const;
+
+    /// The frames saved from a video, by time.
+    std::vector<file*> frames_of(const file* video) const;
 
     std::vector<file*> recently_read(std::size_t limit = 0) const;
 

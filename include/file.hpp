@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "audio_tags.hpp"
+#include "video_marks.hpp"
 
 class tag;
 
@@ -28,6 +29,8 @@ class file
     std::string identity;
     std::unique_ptr<reading_progress> progress; // only for files that were read
     std::unique_ptr<audio_tags> audio;          // only for files whose own tags were read (see library::set_audio_tags)
+    std::unique_ptr<std::vector<video_mark>> marks; // only for videos with marks (see library::set_marks)
+    std::unique_ptr<frame_source> source;       // only for pictures saved from a video (see library::set_frame_source)
 
     void remove_tag_unreciprocated(tag* t);
 
@@ -57,6 +60,14 @@ public:
     /// has an entry with empty strings, so it is not read again.
     const audio_tags* get_audio() const;
     void set_audio(const audio_tags &a);
+
+    /// The marks on a video, sorted by time; empty for a file with none.
+    const std::vector<video_mark>& get_marks() const;
+    void set_marks(std::vector<video_mark> m);
+
+    /// The video and time this picture was saved from, or nullptr if it isn't a saved frame.
+    const frame_source* get_frame_source() const;
+    void set_frame_source(const frame_source &s);
 
     void add_tag(tag *t);
     void remove_tag(tag *t);

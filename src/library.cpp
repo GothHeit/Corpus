@@ -874,6 +874,8 @@ int library::remove_files(const std::vector<file*> &files)
                 [&gone_ids](const board_item &i) { return gone_ids.count(i.file_id) > 0; }), b->items.end());
         }
     }
+    frames.erase(std::remove_if(frames.begin(), frames.end(),
+        [&gone](const file* f) { return gone.count(f) > 0; }), frames.end());
     for(file* f : list)
     {
         f->tags.clear();
@@ -916,6 +918,11 @@ std::vector<file_snapshot> library::snapshot_files(const std::vector<file*> &fil
             {
                 s.placements.push_back({b->get_db_id(), *item});
             }
+        }
+        s.marks = f->get_marks();
+        if(const frame_source* source = f->get_frame_source())
+        {
+            s.source = *source;
         }
         out.push_back(std::move(s));
     }
@@ -997,6 +1004,14 @@ int library::restore_files(const std::vector<file_snapshot> &files)
             {
                 ok = db->set_audio_tags(file_ids[i], fresh[i]->audio);
             }
+            if(ok && !fresh[i]->marks.empty())
+            {
+                ok = db->set_marks(file_ids[i], fresh[i]->marks);
+            }
+            if(ok && !fresh[i]->source.empty())
+            {
+                ok = db->set_frame_source(file_ids[i], fresh[i]->source);
+            }
             for(const board_placement &p : fresh[i]->placements)
             {
                 if(!ok)
@@ -1053,6 +1068,12 @@ int library::restore_files(const std::vector<file_snapshot> &files)
         if(fresh[i]->has_audio)
         {
             f->set_audio(fresh[i]->audio);
+        }
+        f->set_marks(fresh[i]->marks);
+        if(!fresh[i]->source.empty())
+        {
+            f->set_frame_source(fresh[i]->source);
+            frames.push_back(f);
         }
         for(const board_placement &p : fresh[i]->placements)
         {
@@ -1290,6 +1311,7 @@ bool library::relink(file* f, const std::string &given)
     {
         return 0;
     }
+    follow_video(f->get_path(), new_path);
     files_by_path.erase(it);
     files_by_path[new_path] = f;
     f->set_path(new_path);
@@ -1523,6 +1545,7 @@ watch_sync library::sync_watched(const std::vector<scanned_file> &found)
     {
         file* f = moves[i].first;
         out.relinked_from.push_back(f->get_path());
+        follow_video(f->get_path(), moved_paths[i]);
         files_by_path.erase(f->get_path());
         files_by_path[moved_paths[i]] = f;
         f->set_path(moved_paths[i]);
@@ -1596,6 +1619,95 @@ bool library::set_audio_tags(file* f, const audio_tags &tags)
     }
     f->set_audio(tags);
     return 1;
+}
+
+bool library::set_marks(file* f, std::vector<video_mark> marks)
+{
+    if(!owns(f))
+    {
+        return 0;
+    }
+    marks = normalize_marks(std::move(marks));
+    if(marks == f->get_marks())
+    {
+        return 1;
+    }
+    if(db && !db->set_marks(f->get_db_id(), marks))
+    {
+        return 0;
+    }
+    f->set_marks(std::move(marks));
+    return 1;
+}
+
+bool library::set_frame_source(file* f, const frame_source &given)
+{
+    if(!owns(f))
+    {
+        return 0;
+    }
+    frame_source source;
+    if(!given.empty())
+    {
+        source.video = stored_path(given.video);
+        source.time = given.time;
+        if(!is_valid_mark_time(source.time) || source.video == f->get_path())
+        {
+            return 0;
+        }
+    }
+    if(db && !db->set_frame_source(f->get_db_id(), source))
+    {
+        return 0;
+    }
+    auto at = std::find(frames.begin(), frames.end(), f);
+    if(source.empty() && at != frames.end())
+    {
+        frames.erase(at);
+    }
+    else if(!source.empty() && at == frames.end())
+    {
+        frames.push_back(f);
+    }
+    f->set_frame_source(source);
+    return 1;
+}
+
+/// The frames saved from a video name its new path; the database does the same to its rows (the video_moved trigger).
+void library::follow_video(const std::string &old_path, const std::string &new_path)
+{
+    for(file* f : frames)
+    {
+        if(f->source->video == old_path)
+        {
+            f->source->video = new_path;
+        }
+    }
+}
+
+file* library::source_video(const file* f) const
+{
+    const frame_source* source = f ? f->get_frame_source() : nullptr;
+    return source ? find_file(source->video) : nullptr;
+}
+
+std::vector<file*> library::frames_of(const file* video) const
+{
+    std::vector<file*> out;
+    if(!video)
+    {
+        return out;
+    }
+    for(file* f : frames)
+    {
+        if(f->source->video == video->get_path())
+        {
+            out.push_back(f);
+        }
+    }
+    std::stable_sort(out.begin(), out.end(),
+        [](const file* a, const file* b) { return a->source->time < b->source->time; });
+    return out;
 }
 
 /// Files with reading progress, most recently read first (ties by path). limit 0 means all.
@@ -2119,6 +2231,7 @@ void library::clear()
         delete b;
     }
     boards.clear();
+    frames.clear();
     watched.clear();
     ignored.clear();
 }
