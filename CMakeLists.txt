@@ -40,6 +40,7 @@ add_library(corpus_core STATIC
     src/tag_query.cpp
     src/text.cpp
     src/update_logic.cpp
+    src/video_marks.cpp
     src/zip_reader.cpp
     third_party/sqlite/sqlite3.c
 )
