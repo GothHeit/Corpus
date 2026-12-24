@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -48,6 +49,13 @@ void write_string(std::string &out, const std::string &s)
         }
     }
     out += '"';
+}
+
+/// The shortest form that reads back as the same double, whatever the locale. 'value' must be finite.
+void write_number(std::string &out, double value)
+{
+    char buf[32];
+    out.append(buf, std::to_chars(buf, buf + sizeof buf, value).ptr);
 }
 
 struct json
@@ -481,6 +489,32 @@ bool export_catalog(const library &lib, const fs::path &dest, std::string &error
             }
             out += "}";
         }
+        if(!f->get_marks().empty())
+        {
+            out += ", \"marks\": [";
+            bool first_mark = true;
+            for(const video_mark &m : f->get_marks())
+            {
+                out += first_mark ? "{\"time\": " : ", {\"time\": ";
+                first_mark = false;
+                write_number(out, m.time);
+                if(!m.note.empty())
+                {
+                    out += ", \"note\": ";
+                    write_string(out, m.note);
+                }
+                out += "}";
+            }
+            out += "]";
+        }
+        if(const frame_source *source = f->get_frame_source())
+        {
+            out += ", \"frame_of\": {\"video\": ";
+            write_string(out, source->video);
+            out += ", \"time\": ";
+            write_number(out, source->time);
+            out += "}";
+        }
         out += "}";
     }
     out += "\n  ]\n}\n";
@@ -641,6 +675,25 @@ catalog_import import_catalog(library &lib, const fs::path &source)
             s.has_progress = s.progress.position >= 0 && s.progress.length >= 0 &&
                 (s.progress.length == 0 || s.progress.position <= s.progress.length) && s.progress.last_read >= 0;
         }
+        if(const json *marks = e.get("marks"); marks && marks->type == json::array)
+        {
+            for(const json &m : marks->items)
+            {
+                const json *time = m.type == json::object ? m.get("time") : nullptr;
+                if(!time || time->type != json::number)
+                    continue;
+                const json *note = m.get("note");
+                s.marks.push_back({time->num, note && note->type == json::string ? note->text : std::string()});
+            }
+            s.marks = normalize_marks(std::move(s.marks));
+        }
+        if(const json *of = e.get("frame_of"); of && of->type == json::object)
+        {
+            const json *video = of->get("video"), *time = of->get("time");
+            if(video && video->type == json::string && time && time->type == json::number && is_valid_mark_time(time->num)
+                && video->text != s.path)
+                s.source = {video->text, time->num};
+        }
         entries.push_back(std::move(s));
     }
 
@@ -682,7 +735,14 @@ catalog_import import_catalog(library &lib, const fs::path &source)
         }
         if(ok && s.has_progress && !had_progress)
             ok = lib.set_progress(f, s.progress);
-        if(ok && (f->get_tags().size() != tags_had || (!had_progress && f->get_progress())))
+        // Marks and the video of a saved frame, only for a file with none of its own.
+        const bool new_marks = !s.marks.empty() && f->get_marks().empty();
+        const bool new_source = !s.source.empty() && !f->get_frame_source();
+        if(ok && new_marks)
+            ok = lib.set_marks(f, s.marks);
+        if(ok && new_source)
+            ok = lib.set_frame_source(f, s.source);
+        if(ok && (f->get_tags().size() != tags_had || (!had_progress && f->get_progress()) || new_marks || new_source))
             result.files_updated++;
     }
     if(ok && !fresh.empty())
